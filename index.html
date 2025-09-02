@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>💰 نظام محاسبة المتجر (تخزين محلي)</title>
+
+  <!-- ZXing يدعم QR ومعظم 1D -->
+  <script src="https://unpkg.com/@zxing/library@0.20.0"></script>
+  <!-- Quagga احتياطي لباركودات 1D -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
+  <!-- localForage للتخزين المحلي (IndexedDB) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
+
+  <style>
+    body { font-family:"Cairo",sans-serif; margin:0; background:#f5f6fa; direction:rtl; font-size:20px; }
+    header { background:#2c3e50; color:white; padding:25px; text-align:center; font-size:28px; }
+    nav { display:flex; justify-content:center; gap:20px; background:#34495e; padding:15px; flex-wrap:wrap; }
+    nav button { background:#1abc9c; border:none; color:white; padding:15px 25px; border-radius:12px; cursor:pointer; font-size:20px; font-weight:bold; }
+    nav button:hover { background:#16a085; }
+    section { display:none; max-width:1100px; margin:30px auto; background:white; padding:20px; border-radius:12px; box-shadow:0 4px 15px rgba(0,0,0,0.15); font-size:20px; }
+    section.active { display:block; }
+    label { display:block; margin-top:10px; font-weight:bold; }
+    input,select,button { margin:6px 0; padding:12px; border-radius:8px; border:1px solid #bbb; width:100%; box-sizing:border-box; font-size:18px; }
+    button.action { background:#3498db; color:white; border:none; font-weight:bold; }
+    button.action:hover { background:#2980b9; }
+    table { width:100%; border-collapse:collapse; margin-top:15px; font-size:18px; }
+    th,td { border:1px solid #ddd; padding:8px; text-align:center; }
+    th { background:#ecf0f1; }
+    .row { display:flex; gap:10px; align-items:center; }
+    .row > * { flex:1; }
+    .btn-sm { width:auto; padding:10px 14px; border-radius:10px; }
+
+    #scanner { display:none; margin:15px auto; width:340px; height:360px; position:relative; border-radius:12px; overflow:hidden; background:#000; }
+    .scan-box{ position:absolute; width:86%; height:32%; left:7%; top:34%; border:3px solid #00e5ff; border-radius:10px; pointer-events:none; }
+    .scan-line{ position:absolute; left:8%; width:84%; height:2px; background:#ff3b3b; box-shadow:0 0 8px #ff3b3b,0 0 16px #ff3b3b; animation: sweep 1.3s linear infinite; }
+    @keyframes sweep{ 0%{ top:36%; } 100%{ top:64%; } }
+    #closeScannerBtn{
+      position:absolute; top:8px; left:8px; z-index:5;
+      background:#e74c3c; color:#fff; border:none; border-radius:8px;
+      padding:8px 12px; cursor:pointer; font-weight:bold;
+    }
+    #lastScan { text-align:center; font-size:18px; margin-top:8px; font-weight:bold; color:#2c3e50; }
+    .muted { color:#666; font-size:16px; }
+  </style>
+</head>
+<body>
+  <header>💰 نظام محاسبة المتجر — تخزين محلي</header>
+
+  <nav>
+    <button onclick="showPage('sell')">💵 البيع</button>
+    <button onclick="showPage('products')">🛒 المنتجات</button>
+    <button onclick="showPage('profit')">📈 الربح</button>
+    <button onclick="showPage('history')">📊 السجل</button>
+    <button onclick="showPage('check')">🔍 معرفة السعر</button>
+  </nav>
+
+  <!-- البيع -->
+  <section id="sell" class="active">
+    <h2>💵 بيع منتج</h2>
+    <div class="row">
+      <div>
+        <label>📦 الباركود / QR</label>
+        <input id="sellBarcode" placeholder="امسح أو اكتب الباركود">
+      </div>
+      <button class="btn-sm" onclick="startScanner('sell')">📷 مسح</button>
+    </div>
+    <label>🔢 الكمية</label><input id="sellQty" type="number" value="1">
+    <label>💲 سعر البيع</label><input id="sellPrice" type="number">
+    <button class="action" onclick="processTransaction()">✅ تنفيذ البيع</button>
+  </section>
+
+  <!-- المنتجات -->
+  <section id="products">
+    <h2>🛒 إدارة المنتجات</h2>
+
+    <div class="row">
+      <div>
+        <label>🔎 بحث عن المنتج (باركود)</label>
+        <input id="searchInput" placeholder="اكتب جزء من الباركود للبحث" oninput="filterProducts()">
+      </div>
+      <button class="btn-sm" onclick="startScanner('search')">📷 مسح للبحث</button>
+    </div>
+
+    <div class="row">
+      <div>
+        <label>📦 الباركود</label>
+        <input id="pbarcode" placeholder="ادخل/امسح الباركود" oninput="loadStockOps()">
+      </div>
+      <button class="btn-sm" onclick="startScanner('product')">📷 مسح</button>
+    </div>
+
+    <label>💲 سعر البيع</label><input id="psell" type="number">
+    <label>💲 سعر التكلفة</label><input id="pcost" type="number">
+    <label>🔢 الكمية</label><input id="pstock" type="number">
+    <button class="action" onclick="addOrUpdateProduct()">➕ إضافة / تحديث</button>
+
+    <p>💰 إجمالي التكلفة: <span id="totalCostProducts">0</span></p>
+    <p>💵 إجمالي سعر البيع: <span id="totalSellProducts">0</span></p>
+
+    <table id="productsTable">
+      <thead>
+        <tr><th>الباركود</th><th>سعر البيع</th><th>سعر التكلفة</th><th>المخزون</th><th>إجراءات</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+
+    <h3 style="margin-top:30px">🧾 عمليات المخزون للمنتج المحدد <span class="muted">(اختَر/اكتب باركود بالأعلى)</span></h3>
+    <div class="row">
+      <select id="opType">
+        <option value="add">➕ إضافة</option>
+        <option value="remove">➖ خصم</option>
+        <option value="set">🎯 تصحيح (تعيين مخزون)</option>
+      </select>
+      <input id="opQty" type="number" placeholder="الكمية">
+      <input id="opNote" placeholder="ملاحظة (اختياري)">
+      <button class="btn-sm" onclick="addStockOp()">حفظ العملية</button>
+    </div>
+
+    <table id="opsTable">
+      <thead>
+        <tr><th>التاريخ</th><th>النوع</th><th>الكمية</th><th>دلتا</th><th>الملاحظة</th><th>إجراءات</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- الربح -->
+  <section id="profit">
+    <h2>📈 صافي الربح</h2>
+    <p>💵 المبيعات: <span id="totalSales">0</span></p>
+    <p>📦 التكلفة: <span id="totalCost">0</span></p>
+    <p>✅ الربح: <span id="netProfit">0</span></p>
+  </section>
+
+  <!-- السجل -->
+  <section id="history">
+    <h2>📊 السجل</h2>
+    <table id="historyTable">
+      <thead>
+        <tr><th>النوع</th><th>الباركود</th><th>كمية</th><th>السعر</th><th>الإجمالي</th><th>التاريخ</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- معرفة السعر -->
+  <section id="check">
+    <h2>🔍 معرفة السعر</h2>
+    <div class="row">
+      <div>
+        <label>📦 الباركود / QR</label>
+        <input id="checkBarcode" placeholder="اكتب أو امسح الباركود/QR">
+      </div>
+      <button class="btn-sm" onclick="startScanner('check')">📷 مسح</button>
+    </div>
+    <div id="checkResult" style="margin-top:15px;font-weight:bold;"></div>
+  </section>
+
+  <!-- الكاميرا -->
+  <div id="scanner">
+    <button id="closeScannerBtn" onclick="closeScanner()">✖ إغلاق</button>
+    <div class="scan-box"><div class="scan-line"></div></div>
+  </div>
+  <div id="lastScan"></div>
+  <audio id="beep" src="https://actions.google.com/sounds/v1/alarms/beep_short.ogg" preload="auto"></audio>
+
+  <script>
+  // ================== تخزين محلي (IndexedDB via localForage) ==================
+  localforage.config({ name: 'shopapp' });
+  const productsStore = localforage.createInstance({ name:'shopapp', storeName:'products' });
+  const txStore       = localforage.createInstance({ name:'shopapp', storeName:'transactions' });
+  const opsStore      = localforage.createInstance({ name:'shopapp', storeName:'stock_ops' });
+
+  // ذاكرات runtime
+  let products = [];     // مصفوفة منتجات [{barcode, sellPrice, cost, stock}]
+  let transactions = []; // [{id, type:'بيع', barcode, qty, price, total, cost, createdAt}]
+  let stockOps = [];     // [{id, barcode, type, qty, delta, note, createdAt}]
+
+  let scannerMode = null;
+  let zxingReader = null;
+
+  function showPage(id){
+    document.querySelectorAll("section").forEach(s=>s.classList.remove("active"));
+    document.getElementById(id).classList.add("active");
+  }
+
+  // ---------- أدوات مساعدة ----------
+  const newId = () => 'id_' + Math.random().toString(36).slice(2) + '_' + Date.now();
+  const nowISO = () => new Date().toISOString();
+
+  async function loadAll(){
+    products = [];
+    await productsStore.iterate((value, key)=>{ products.push(value); });
+
+    transactions = [];
+    await txStore.iterate((v)=>{ transactions.push(v); });
+    transactions.sort((a,b)=> (b.createdAt||'').localeCompare(a.createdAt||''));
+
+    loadProducts();
+    loadHistory();
+    calcProfit();
+    loadStockOps(); // يعتمد على pbarcode الحالي إن وُجد
+  }
+
+  // ================== المنتجات ==================
+  async function addOrUpdateProduct(){
+    const barcode = (document.getElementById("pbarcode").value||"").trim();
+    const sellPrice = document.getElementById("psell").value;
+    const cost = document.getElementById("pcost").value;
+    const stock = document.getElementById("pstock").value;
+
+    if(!barcode) return alert("❌ أدخل الباركود");
+
+    const data = {
+      barcode,
+      sellPrice: sellPrice===""? null : parseFloat(sellPrice),
+      cost:      cost===""? null : parseFloat(cost),
+      stock:     stock===""? null : parseInt(stock)
+    };
+    await productsStore.setItem(barcode, data);
+
+    document.getElementById("pbarcode").value="";
+    document.getElementById("psell").value="";
+    document.getElementById("pcost").value="";
+    document.getElementById("pstock").value="";
+
+    await loadAll();
+  }
+
+  function loadProducts(){
+    const tbody = document.querySelector("#productsTable tbody");
+    tbody.innerHTML = "";
+    let totalCost=0,totalSell=0;
+
+    const q = (document.getElementById("searchInput")?.value || "").trim();
+    const filtered = q ? products.filter(p => (p.barcode||"").includes(q)) : products;
+
+    filtered.forEach(p=>{
+      const b = p.barcode || "";
+      const sell = p.sellPrice ?? 0;
+      const cost = p.cost ?? 0;
+      const stock = p.stock ?? 0;
+
+      tbody.innerHTML += `
+        <tr>
+          <td>${b}</td>
+          <td>${sell}</td>
+          <td>${cost}</td>
+          <td>${stock}</td>
+          <td>
+            <button class="btn-sm" onclick="editProduct('${b.replace(/'/g, "\\'")}')">✏️ تعديل</button>
+            <button class="btn-sm" style="background:#e74c3c;color:#fff" onclick="deleteProduct('${b.replace(/'/g, "\\'")}')">🗑 حذف</button>
+          </td>
+        </tr>`;
+    });
+
+    products.forEach(p=>{
+      totalCost += (p.cost||0)*(p.stock||0);
+      totalSell += (p.sellPrice||0)*(p.stock||0);
+    });
+    document.getElementById("totalCostProducts").textContent=totalCost.toFixed(2);
+    document.getElementById("totalSellProducts").textContent=totalSell.toFixed(2);
+  }
+  function filterProducts(){ loadProducts(); }
+
+  function editProduct(barcode){
+    const p = products.find(x=>x.barcode===barcode);
+    if(!p){ alert("المنتج غير موجود"); return; }
+    document.getElementById("pbarcode").value = p.barcode || "";
+    document.getElementById("psell").value = p.sellPrice ?? "";
+    document.getElementById("pcost").value = p.cost ?? "";
+    document.getElementById("pstock").value = p.stock ?? "";
+    showPage('products');
+    loadStockOps();
+  }
+
+  async function deleteProduct(barcode){
+    if(!confirm(`تأكيد حذف المنتج ذو الباركود: ${barcode} ؟`)) return;
+    await productsStore.removeItem(barcode);
+    // احذف أيضًا عمليات وسجل البيع الخاصة به اختيارياً (لنحافظ على نظافة البيانات)
+    // ملاحظة: إذا بتحب تبقي السجلات، احذف السطرين التاليين
+    await deleteOpsByBarcode(barcode);
+    await deleteTxByBarcode(barcode);
+    await loadAll();
+    alert("تم حذف المنتج");
+  }
+
+  // ================== عمليات المخزون ==================
+  let unsubscribeOps = null; // (غير مستخدم محليًا، فقط للمحافظة على نفس الواجهة)
+
+  async function loadStockOps(){
+    const barcode = (document.getElementById("pbarcode").value||"").trim();
+    stockOps = [];
+    if(!barcode){
+      document.querySelector("#opsTable tbody").innerHTML = "";
+      return;
+    }
+    await opsStore.iterate((v)=>{
+      if(v.barcode===barcode) stockOps.push(v);
+    });
+    stockOps.sort((a,b)=> (b.createdAt||'').localeCompare(a.createdAt||''));
+    renderStockOps();
+  }
+
+  function renderStockOps(){
+    const tbody = document.querySelector("#opsTable tbody");
+    tbody.innerHTML = "";
+    stockOps.forEach(op=>{
+      const typeLabel = op.type==="add"?"إضافة": op.type==="remove"?"خصم":"تصحيح";
+      const date = op.createdAt ? new Date(op.createdAt).toLocaleString() : "";
+      const qty = op.qty ?? "";
+      const delta = (op.delta>0? "+"+op.delta : op.delta);
+      const note = op.note || "";
+      tbody.innerHTML += `
+        <tr id="row_${op.id}">
+          <td>${date}</td>
+          <td>${typeLabel}</td>
+          <td>${qty}</td>
+          <td>${delta ?? ""}</td>
+          <td>${note}</td>
+          <td>
+            <button class="btn-sm" onclick="startEditOp('${op.id}')">✏️ تعديل</button>
+            <button class="btn-sm" style="background:#e74c3c;color:#fff" onclick="deleteStockOp('${op.id}')">🗑 حذف</button>
+          </td>
+        </tr>`;
+    });
+  }
+
+  async function addStockOp(){
+    const barcode = (document.getElementById("pbarcode").value||"").trim();
+    const type = document.getElementById("opType").value; // add/remove/set
+    const qtyVal = parseInt(document.getElementById("opQty").value || "0");
+    const note = document.getElementById("opNote").value.trim();
+
+    if(!barcode) return alert("❌ أدخل/اختر باركود المنتج أولاً");
+    if(!qtyVal && type!=="set") return alert("❌ أدخل الكمية");
+
+    const prod = await productsStore.getItem(barcode);
+    if(!prod){ return alert("❌ المنتج غير موجود"); }
+    let currentStock = parseInt(prod.stock || 0);
+    let delta = 0;
+
+    if(type==="add")   delta = +qtyVal;
+    if(type==="remove")delta = -qtyVal;
+    if(type==="set")   delta = qtyVal - currentStock;
+
+    const newStock = currentStock + delta;
+    if(newStock < 0) return alert("❌ الكمية لا تكفي");
+
+    // حدّث المنتج
+    prod.stock = newStock;
+    await productsStore.setItem(barcode, {...prod});
+
+    // أضف العملية
+    const op = {
+      id: newId(),
+      barcode, type, qty: qtyVal, delta, note,
+      createdAt: nowISO()
+    };
+    await opsStore.setItem(op.id, op);
+
+    document.getElementById("opQty").value = "";
+    document.getElementById("opNote").value = "";
+
+    await loadAll();
+    showPage('products');
+  }
+
+  function startEditOp(id){
+    const tr = document.getElementById("row_"+id);
+    const op = stockOps.find(o=>o.id===id);
+    if(!op || !tr) return;
+    const typeSel = `
+      <select id="edit_type_${id}">
+        <option value="add" ${op.type==="add"?"selected":""}>إضافة</option>
+        <option value="remove" ${op.type==="remove"?"selected":""}>خصم</option>
+        <option value="set" ${op.type==="set"?"selected":""}>تصحيح</option>
+      </select>`;
+    tr.innerHTML = `
+      <td>${op.createdAt ? new Date(op.createdAt).toLocaleString() : ""}</td>
+      <td>${typeSel}</td>
+      <td><input id="edit_qty_${id}" type="number" value="${op.qty ?? 0}"></td>
+      <td class="muted">${op.delta>0? "+"+op.delta : op.delta}</td>
+      <td><input id="edit_note_${id}" value="${op.note || ""}"></td>
+      <td>
+        <button class="btn-sm" onclick="saveEditOp('${id}')">💾 حفظ</button>
+        <button class="btn-sm" onclick="renderStockOps()">↩ إلغاء</button>
+      </td>`;
+  }
+
+  async function saveEditOp(id){
+    const opOld = await opsStore.getItem(id);
+    if(!opOld) return alert("العملية غير موجودة");
+
+    const newType = document.getElementById("edit_type_"+id).value;
+    const newQty  = parseInt(document.getElementById("edit_qty_"+id).value || "0");
+    const newNote = document.getElementById("edit_note_"+id).value.trim();
+
+    const prod = await productsStore.getItem(opOld.barcode);
+    if(!prod) return alert("المنتج غير موجود");
+    let currentStock = parseInt(prod.stock || 0);
+
+    // احسب الدلتا الجديدة
+    let newDelta = 0;
+    if(newType==="add") newDelta = +newQty;
+    else if(newType==="remove") newDelta = -newQty;
+    else if(newType==="set") newDelta = newQty - currentStock;
+
+    const deltaDiff = newDelta - (opOld.delta || 0);
+    const newStock = currentStock + deltaDiff;
+    if(newStock < 0) return alert("❌ الكمية لا تكفي بعد التعديل");
+
+    // حدّث المخزون والعملية
+    prod.stock = newStock;
+    await productsStore.setItem(prod.barcode, {...prod});
+    await opsStore.setItem(id, {...opOld, type:newType, qty:newQty, note:newNote, delta:newDelta});
+
+    await loadAll();
+    showPage('products');
+  }
+
+  async function deleteStockOp(id){
+    const op = await opsStore.getItem(id);
+    if(!op) return;
+    if(!confirm("تأكيد حذف العملية؟")) return;
+
+    const prod = await productsStore.getItem(op.barcode);
+    if(prod){
+      const newStock = (parseInt(prod.stock||0)) - (op.delta||0); // عكس تأثير العملية
+      if(newStock < 0 && !confirm("سيصبح المخزون سالب بعد الحذف. المتابعة؟")) return;
+      prod.stock = newStock;
+      await productsStore.setItem(op.barcode, {...prod});
+    }
+
+    await opsStore.removeItem(id);
+    await loadAll();
+  }
+
+  async function deleteOpsByBarcode(barcode){
+    const toDelete = [];
+    await opsStore.iterate((v,k)=>{ if(v.barcode===barcode) toDelete.push(k); });
+    for(const k of toDelete){ await opsStore.removeItem(k); }
+  }
+  async function deleteTxByBarcode(barcode){
+    const keep = [];
+    await txStore.iterate((v,k)=>{ if(v.barcode!==barcode) keep.push(v); });
+    // صفّي المتجر وأعد الحفظ
+    const allKeys = [];
+    await txStore.iterate((v,k)=>{ allKeys.push(k); });
+    for(const k of allKeys){ await txStore.removeItem(k); }
+    for(const tx of keep){ await txStore.setItem(tx.id, tx); }
+  }
+
+  // ================== البيع / السجل ==================
+  async function processTransaction(){
+    const b  = (document.getElementById("sellBarcode").value||"").trim();
+    const q  = parseInt(document.getElementById("sellQty").value)||0;
+    const pr = parseFloat(document.getElementById("sellPrice").value)||0;
+
+    const p = await productsStore.getItem(b);
+    if(!p) return alert("❌ المنتج غير موجود");
+    if((p.stock||0) < q) return alert("❌ مخزون غير كافي");
+
+    p.stock = (p.stock||0) - q;
+    await productsStore.setItem(b, {...p});
+
+    const tx = {
+      id: newId(),
+      type: "بيع",
+      barcode: b,
+      qty: q,
+      price: pr,
+      total: pr*q,
+      cost: (p.cost||0)*q,
+      createdAt: nowISO()
+    };
+    await txStore.setItem(tx.id, tx);
+
+    alert("✔ تمت عملية البيع");
+    document.getElementById("sellBarcode").value="";
+    document.getElementById("sellQty").value=1;
+    document.getElementById("sellPrice").value="";
+
+    await loadAll();
+  }
+
+  function loadHistory(){
+    const tbody=document.querySelector("#historyTable tbody");
+    tbody.innerHTML="";
+    transactions.forEach(t=>{
+      const d = t.createdAt ? new Date(t.createdAt).toLocaleString() : "";
+      tbody.innerHTML+=`<tr>
+        <td>${t.type}</td>
+        <td>${t.barcode}</td>
+        <td>${t.qty}</td>
+        <td>${t.price}</td>
+        <td>${t.total}</td>
+        <td>${d}</td>
+      </tr>`;
+    });
+  }
+
+  function calcProfit(){
+    let s=0,c=0;
+    transactions
+      .filter(t=>t.type==="بيع")
+      .forEach(t=>{ s+= (t.price||0) * (t.qty||0); c+= (t.cost||0); });
+    document.getElementById("totalSales").textContent=s.toFixed(2);
+    document.getElementById("totalCost").textContent=c.toFixed(2);
+    document.getElementById("netProfit").textContent=(s-c).toFixed(2);
+  }
+
+  // ================== معرفة السعر ==================
+  function checkPrice(barcode){
+    const p = products.find(x=>x.barcode===barcode);
+    document.getElementById("checkResult").innerHTML = p
+      ? ("💲 السعر: "+(p.sellPrice||0)+" | 📦 المخزون: "+(p.stock||0))
+      : "❌ المنتج غير موجود";
+  }
+
+  // ================== الماسح ==================
+  function stopAllScanners(){
+    try { if (zxingReader) { zxingReader.reset(); } } catch(e){}
+    zxingReader = null;
+    try { Quagga.stop(); } catch(e){}
+  }
+  function closeScanner(){
+    stopAllScanners();
+    document.getElementById("scanner").style.display="none";
+    document.getElementById("lastScan").textContent = "تم إغلاق الكاميرا.";
+  }
+  async function startScanner(mode){
+    scannerMode = mode;
+    const scanner = document.getElementById("scanner");
+    scanner.style.display = "block";
+    document.getElementById("lastScan").textContent = "📷 جاري المسح...";
+    stopAllScanners();
+    try {
+      zxingReader = new ZXing.BrowserMultiFormatReader();
+      const devices = await zxingReader.listVideoInputDevices();
+      const backCam = devices.find(d=>/back|rear|خلف/i.test(d.label)) || devices[0];
+      await zxingReader.decodeFromVideoDevice(backCam?.deviceId, scanner, (result, err) => {
+        if (result) handleDetectedCode(result.getText());
+      });
+      return;
+    } catch (e) {
+      console.warn("ZXing فشل، سنستخدم Quagga احتياطياً:", e);
+      startQuaggaFallback();
+    }
+  }
+  function startQuaggaFallback(){
+    const scanner=document.getElementById("scanner");
+    try { Quagga.stop(); } catch(e){}
+    Quagga.init({
+      inputStream:{ type:"LiveStream", constraints:{ facingMode:"environment" }, target:scanner },
+      decoder:{ readers:["code_128_reader","ean_reader","ean_8_reader","upc_reader","code_39_reader","code_93_reader","i2of5_reader"] },
+      locate:true
+    }, err=>{
+      if(err){ console.error(err); return; }
+      Quagga.start();
+    });
+    Quagga.onDetected(d=>{
+      handleDetectedCode(d.codeResult.code);
+    });
+  }
+  function handleDetectedCode(code){
+    document.getElementById("beep").play();
+    document.getElementById("lastScan").textContent = "✅ آخر كود: " + code;
+    if(scannerMode==="sell")   document.getElementById("sellBarcode").value = code;
+    if(scannerMode==="product")document.getElementById("pbarcode").value = code;
+    if(scannerMode==="search"){ document.getElementById("searchInput").value = code; filterProducts(); }
+    if(scannerMode==="check"){  document.getElementById("checkBarcode").value = code; checkPrice(code); }
+    stopAllScanners();
+    document.getElementById("scanner").style.display="none";
+  }
+
+  // بدء التحميل من التخزين المحلي
+  loadAll();
+  </script>
+</body>
+</html>
